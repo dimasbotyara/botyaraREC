@@ -65,14 +65,19 @@ Audio denoising (`afftdn`) is **optional** and disabled by default — because i
 - Audio source pickers, path picker, done
 
 ### 🧹 Self-Cleaning
-- All RAW intermediate files go into a `temp_recording/` folder
-- On successful encode, the temp folder is **deleted automatically**
-- If encoding fails, temp files stay so you can try again manually
+- RAW intermediate files are stored in the operating system's user cache, never in the project directory
+- On successful encode, the temporary recording folder is **deleted automatically**
+- If encoding fails, temp files stay in the cache so you can try again manually
 
 ### 📁 Output
 - Default location: `~/Videos/recording_YYYYMMDD_HHMMSS.mp4`
 - Or pick any path via the **Обзор...** button
 - H.264 (`libx264`), CRF 23, `yuv420p` pixel format → plays everywhere, including Discord, phones, and browsers
+
+### 🗂️ User data and resources
+- Preferences are saved to the OS configuration directory (on Linux: `$XDG_CONFIG_HOME/botyaraREC/settings.json`, or `~/.config/botyaraREC/settings.json` by default).
+- Temporary RAW recordings go to the OS cache directory (on Linux: `$XDG_CACHE_HOME/botyaraREC/temp_recording`, or `~/.cache/botyaraREC/temp_recording` by default).
+- The app has no external image, audio, or font assets today; Tkinter widgets use fonts and emoji available on the system. `resource_path()` resolves future resources relative to the source tree or a PyInstaller bundle, independent of the current working directory.
 
 ### 🛡️ Zero Cloud, Zero Telemetry
 - No accounts, no uploads, no analytics
@@ -88,13 +93,13 @@ You need `ffmpeg` with `x11grab` support and `pactl` (from `pipewire-pulse` or `
 
 ```bash
 # Arch / CachyOS
-sudo pacman -S ffmpeg pipewire-pulse tk python-pynput
+sudo pacman -S ffmpeg pipewire-pulse tk python-pynput base-devel
 
 # Debian / Ubuntu
-sudo apt install ffmpeg pipewire-pulse python3-tk python3-pynput
+sudo apt install ffmpeg pipewire-pulse python3-tk python3-pynput python3-dev build-essential
 
 # Fedora
-sudo dnf install ffmpeg pipewire-pulseaudio python3-tkinter python3-pynput
+sudo dnf install ffmpeg pipewire-pulseaudio python3-tkinter python3-pynput python3-devel gcc
 ```
 
 ### Install
@@ -160,15 +165,19 @@ python botyaraREC.py
 
 ```
 botyaraREC/
-├── botyaraREC.py        # 🎯 Main app — Tkinter GUI, state machine, hotkey wiring
-├── capture.py           # 🎥 VideoCapture + AudioCapture (ffmpeg subprocesses)
-├── encoder.py           # 🎞️ VideoEncoder — RAW → MP4, mixing, cleanup
-├── hotkeys.py           # ⌨️ HotkeyManager — pynput listener
+├── .github/workflows/release.yml # CI checks and tag-triggered GitHub Releases
+├── app_paths.py          # OS config/cache directories and resource lookup
+├── app_settings.py       # User preferences stored outside the source tree
+├── botyaraREC.py         # 🎯 Main app — Tkinter GUI, state machine, hotkey wiring
+├── capture.py            # 🎥 VideoCapture + AudioCapture (ffmpeg subprocesses)
+├── encoder.py            # 🎞️ VideoEncoder — RAW → MP4, mixing, cleanup
+├── hotkeys.py            # ⌨️ HotkeyManager — pynput listener
 ├── requirements.txt
+├── tests/                # Standard-library tests for paths and settings
 └── LICENSE
 ```
 
-Four files, ~750 lines of code, zero external Python dependencies except `pynput`. The heavy lifting is all `ffmpeg`.
+Python dependencies are listed in `requirements.txt` (`pynput`). Tkinter is part of Python's standard library (some Linux distributions package it separately); `ffmpeg` and `pactl` are system executables documented above.
 
 ---
 
@@ -245,10 +254,25 @@ Not built in — but you can call `self.toggle_recording_threaded()` from `__ini
 - The capture process crashed. Usually a resolution mismatch: `x11grab` requires your desktop resolution to be *at least* what you passed. Try lowering it.
 
 **Huge temp files / disk fills up**
-- This is the tradeoff of RAW recording. A 1440×900 @ 30fps RAW YUV stream is ~55 MB/s. For long recordings, use a bigger `~/.temp_recording` volume, or lower the resolution.
+- This is the tradeoff of RAW recording. A 1440×900 @ 30fps RAW YUV stream is ~55 MB/s. For long recordings, move the XDG cache directory (`XDG_CACHE_HOME`) to a larger volume, or lower the resolution.
 
 **Hotkeys don't work in fullscreen games**
 - Wayland compositors can block global hotkeys from other apps. On X11 they should work fine. If Wayland is blocking you, `ydotool` or compositor-level binds are the workaround.
+
+---
+
+## 📦 CI releases
+
+Pushing a version tag such as `v0.1.0` runs the GitHub Actions checks, then creates a GitHub Release with source `.tar.gz` and `.zip` archives plus SHA-256 checksums. The source archives are built from the tagged commit and contain all Git-tracked application files and resources. This is a source release, not a self-contained Linux executable; `ffmpeg`, `pactl`, X11, PulseAudio/PipeWire-Pulse, and Tkinter still need to be installed on the host.
+
+To publish a release after changes have landed on `main`:
+
+```bash
+git tag -a v0.1.0 -m "Release v0.1.0"
+git push origin v0.1.0
+```
+
+The workflow validates tags beginning with `v` before publishing.
 
 ---
 

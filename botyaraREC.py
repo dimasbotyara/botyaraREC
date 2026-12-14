@@ -7,13 +7,13 @@ botyaraREC - Screen Recorder для слабого железа
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 import threading
-import os
 import sys
 from pathlib import Path
 from capture import VideoCapture, AudioCapture
 from encoder import VideoEncoder
 from hotkeys import HotkeyManager
-import json
+from app_paths import get_cache_dir, resource_path
+from app_settings import load_settings, save_settings
 from datetime import datetime
 import time
 import subprocess
@@ -37,10 +37,14 @@ class botyaraREC:
         self.timer_running = False
         self.encoding = False
 
-        # Пути
-        self.script_dir = Path(__file__).parent
-        self.temp_dir = self.script_dir / "temp_recording"
-        self.output_path = str(Path.home() / "Videos" / f"recording_{datetime.now().strftime('%Y%m%d_%H%M%S')}.mp4")
+        # User data belongs in OS-managed locations, never in the source tree.
+        # resource_dir resolves correctly both from source and from a bundled app.
+        self.resource_dir = resource_path()
+        self.settings = load_settings()
+        self.mic_enabled = self.settings.get("record_mic", True)
+        self.system_audio_enabled = self.settings.get("record_system", True)
+        self.temp_dir = get_cache_dir() / "temp_recording"
+        self.output_path = self.make_default_output_path()
 
         # Аудио источники
         self.audio_sources = []
@@ -64,6 +68,37 @@ class botyaraREC:
         # Обработка закрытия
         self.root.protocol("WM_DELETE_WINDOW", self.on_closing)
 
+    def make_default_output_path(self):
+        """Build the next recording path from the saved output directory."""
+        saved_directory = self.settings.get("output_directory")
+        output_directory = (
+            Path(saved_directory).expanduser()
+            if saved_directory
+            else Path.home() / "Videos"
+        )
+        if not output_directory.is_absolute():
+            output_directory = output_directory.resolve()
+
+        filename = f"recording_{datetime.now().strftime('%Y%m%d_%H%M%S')}.mp4"
+        return str(output_directory / filename)
+
+    def persist_settings(self):
+        """Persist current preferences in the OS-specific config directory."""
+        values = {
+            "microphone_source": self.selected_mic_source,
+            "output_directory": str(Path(self.output_path).expanduser().parent.resolve()),
+        }
+        if hasattr(self, "mic_var"):
+            values["record_mic"] = bool(self.mic_var.get())
+        if hasattr(self, "system_var"):
+            values["record_system"] = bool(self.system_var.get())
+
+        self.settings.update(values)
+        try:
+            save_settings(self.settings)
+        except OSError as error:
+            print(f"Не удалось сохранить настройки: {error}")
+
     def load_audio_sources(self):
         """Загрузка списка аудио источников"""
         try:
@@ -85,14 +120,18 @@ class botyaraREC:
                             continue
                         self.audio_sources.append(source_name)
 
-            # Приоритет: easyeffects_source > default
-            self.selected_mic_source = None
-            for source in self.audio_sources:
-                if 'easyeffects_source' in source:
-                    self.selected_mic_source = source
-                    break
+            # Сначала восстанавливаем пользовательский выбор, затем EasyEffects.
+            saved_source = self.settings.get("microphone_source")
+            self.selected_mic_source = (
+                saved_source if saved_source in self.audio_sources else None
+            )
+            if not self.selected_mic_source:
+                for source in self.audio_sources:
+                    if 'easyeffects_source' in source:
+                        self.selected_mic_source = source
+                        break
 
-            # Если не нашли easyeffects, берём дефолтный
+            # Если настройки и EasyEffects недоступны, берём системный источник.
             if not self.selected_mic_source:
                 try:
                     result = subprocess.run(
@@ -100,7 +139,7 @@ class botyaraREC:
                         capture_output=True, text=True, check=True, timeout=2
                     )
                     self.selected_mic_source = result.stdout.strip()
-                except:
+                except Exception:
                     self.selected_mic_source = 'default'
 
         except Exception as e:
@@ -213,8 +252,8 @@ class botyaraREC:
         audio_frame.pack(pady=15, fill=tk.X)
 
         # Чекбоксы
-        self.mic_var = tk.BooleanVar(value=True)
-        self.system_var = tk.BooleanVar(value=True)
+        self.mic_var = tk.BooleanVar(value=self.settings.get("record_mic", True))
+        self.system_var = tk.BooleanVar(value=self.settings.get("record_system", True))
 
         mic_check = ttk.Checkbutton(audio_frame, text="🎤 Микрофон",
                                    variable=self.mic_var,
@@ -248,8 +287,14 @@ class botyaraREC:
             self.mic_actual_names[display] = source
 
         display_list = [self.mic_display_names[s] for s in self.audio_sources]
+        selected_display = self.mic_display_names.get(self.selected_mic_source)
+        if selected_display is None:
+            selected_display = self.selected_mic_source or "default"
+            self.mic_actual_names[selected_display] = selected_display
+            if selected_display not in display_list:
+                display_list.append(selected_display)
 
-        self.mic_combo_var = tk.StringVar(value=self.mic_display_names.get(self.selected_mic_source, 'default'))
+        self.mic_combo_var = tk.StringVar(value=selected_display)
         self.mic_combo = ttk.Combobox(mic_select_frame,
                                      textvariable=self.mic_combo_var,
                                      values=display_list,
@@ -294,6 +339,7 @@ class botyaraREC:
         display_name = self.mic_combo_var.get()
         self.selected_mic_source = self.mic_actual_names.get(display_name, 'default')
         print(f"Выбран микрофон: {self.selected_mic_source}")
+        self.persist_settings()
 
     def setup_hotkeys(self):
         """Настройка горячих клавиш"""
@@ -313,11 +359,12 @@ class botyaraREC:
     def start_recording(self):
         """Начать запись"""
         try:
-            # Создаем временную директорию
-            self.temp_dir.mkdir(exist_ok=True)
+            # RAW-файлы хранятся в пользовательском кеше, не в каталоге проекта.
+            self.temp_dir.mkdir(parents=True, exist_ok=True)
 
-            # Обновляем путь вывода
+            # Обновляем путь вывода и запоминаем его каталог.
             self.output_path = self.path_var.get()
+            self.persist_settings()
 
             # Создаем захватчики
             self.video_capture = VideoCapture(
@@ -431,8 +478,8 @@ class botyaraREC:
         self.status_label.config(text="Готов к записи")
         self.timer_label.config(text="00:00:00")
 
-        # Генерируем новое имя файла
-        self.output_path = str(Path.home() / "Videos" / f"recording_{datetime.now().strftime('%Y%m%d_%H%M%S')}.mp4")
+        # Генерируем новое имя файла, сохраняя выбранный каталог.
+        self.output_path = self.make_default_output_path()
         self.path_var.set(self.output_path)
 
     def toggle_pause(self):
@@ -460,6 +507,7 @@ class botyaraREC:
     def toggle_mic(self):
         """Переключить микрофон"""
         self.mic_enabled = self.mic_var.get()
+        self.persist_settings()
         if self.audio_capture and self.recording:
             self.audio_capture.toggle_mic(self.mic_enabled)
 
@@ -471,6 +519,7 @@ class botyaraREC:
     def toggle_system_audio(self):
         """Переключить системный звук"""
         self.system_audio_enabled = self.system_var.get()
+        self.persist_settings()
         if self.audio_capture and self.recording:
             self.audio_capture.toggle_system(self.system_audio_enabled)
 
@@ -485,6 +534,7 @@ class botyaraREC:
         if filename:
             self.path_var.set(filename)
             self.output_path = filename
+            self.persist_settings()
 
     def update_timer(self):
         """Обновление таймера"""
@@ -510,6 +560,7 @@ class botyaraREC:
 
     def cleanup_and_exit(self):
         """Очистка и выход"""
+        self.persist_settings()
         if self.hotkey_manager:
             self.hotkey_manager.stop()
 

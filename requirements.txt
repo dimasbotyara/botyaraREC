@@ -1,1 +1,2 @@
+# Only third-party runtime package; Tkinter is Python/OS-provided.
 pynput>=1.7.6
