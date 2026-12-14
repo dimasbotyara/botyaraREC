@@ -1,0 +1,88 @@
+name: CI and tag releases
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Tests and dependency checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Linux build headers for pynput's evdev dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y build-essential python3-dev
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Compile Python modules
+        run: python -m compileall -q app_paths.py app_settings.py botyaraREC.py capture.py encoder.py hotkeys.py
+
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Check installed dependencies
+        run: python -m pip check
+
+  release:
+    name: Publish source release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out tagged source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build source archives
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          archive_root="botyaraREC-${RELEASE_TAG}/"
+          git archive --format=tar.gz --prefix="${archive_root}" "${GITHUB_SHA}" \
+            > "dist/botyaraREC-${RELEASE_TAG}-source.tar.gz"
+          git archive --format=zip --prefix="${archive_root}" "${GITHUB_SHA}" \
+            > "dist/botyaraREC-${RELEASE_TAG}-source.zip"
+          (cd dist && sha256sum \
+            "botyaraREC-${RELEASE_TAG}-source.tar.gz" \
+            "botyaraREC-${RELEASE_TAG}-source.zip" > SHA256SUMS.txt)
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "${RELEASE_TAG}" \
+            "dist/botyaraREC-${RELEASE_TAG}-source.tar.gz" \
+            "dist/botyaraREC-${RELEASE_TAG}-source.zip" \
+            dist/SHA256SUMS.txt \
+            --title "botyaraREC ${RELEASE_TAG}" \
+            --generate-notes \
+            --verify-tag

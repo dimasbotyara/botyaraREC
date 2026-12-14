@@ -3,19 +3,23 @@
 """
 
 import subprocess
-import threading
-import time
 from pathlib import Path
 import signal
 import os
 
+from app_paths import get_cache_dir
+
 class VideoCapture:
     """Захват видео с экрана"""
 
-    def __init__(self, resolution=(1440, 900), fps=30, output_dir=Path("temp_recording")):
+    def __init__(self, resolution=(1440, 900), fps=30, output_dir=None):
         self.resolution = resolution
         self.fps = fps
-        self.output_dir = Path(output_dir)
+        self.output_dir = (
+            Path(output_dir)
+            if output_dir is not None
+            else get_cache_dir() / "temp_recording"
+        )
         self.video_file = self.output_dir / "video.yuv"
         self.process = None
         self.paused = False
@@ -24,6 +28,7 @@ class VideoCapture:
 
     def start(self):
         """Запуск захвата"""
+        self.output_dir.mkdir(parents=True, exist_ok=True)
         # Формат: RAW YUV (несжатый)
         cmd = [
             'ffmpeg',
@@ -90,9 +95,13 @@ class VideoCapture:
 class AudioCapture:
     """Захват аудио (микрофон и системные звуки)"""
 
-    def __init__(self, output_dir=Path("temp_recording"),
+    def __init__(self, output_dir=None,
                  record_mic=True, record_system=True, mic_source=None):
-        self.output_dir = Path(output_dir)
+        self.output_dir = (
+            Path(output_dir)
+            if output_dir is not None
+            else get_cache_dir() / "temp_recording"
+        )
         self.record_mic = record_mic
         self.record_system = record_system
         self.mic_source = mic_source  # Пользовательский источник
@@ -135,16 +144,11 @@ class AudioCapture:
         except:
             return 'default'
 
-    def start(self):
-        """Запуск захвата аудио"""
-        self.running = True
-
-        # Микрофон (несжатый WAV, PCM)
-        if self.record_mic:
-            mic_source = self.get_default_source()
-            print(f"Используется микрофон: {mic_source}")
-
-            cmd_mic = [
+    def _start_mic_capture(self):
+        mic_source = self.get_default_source()
+        print(f"Используется микрофон: {mic_source}")
+        self.mic_process = subprocess.Popen(
+            [
                 'ffmpeg',
                 '-f', 'pulse',
                 '-i', mic_source,
@@ -153,21 +157,18 @@ class AudioCapture:
                 '-ac', '2',
                 '-y',
                 str(self.mic_file)
-            ]
-            self.mic_process = subprocess.Popen(
-                cmd_mic,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                stdin=subprocess.PIPE,
-                preexec_fn=os.setsid
-            )
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.PIPE,
+            preexec_fn=os.setsid
+        )
 
-        # Системные звуки
-        if self.record_system:
-            system_source = self.get_default_sink_monitor()
-            print(f"Используется системный звук: {system_source}")
-
-            cmd_system = [
+    def _start_system_capture(self):
+        system_source = self.get_default_sink_monitor()
+        print(f"Используется системный звук: {system_source}")
+        self.system_process = subprocess.Popen(
+            [
                 'ffmpeg',
                 '-f', 'pulse',
                 '-i', system_source,
@@ -176,14 +177,22 @@ class AudioCapture:
                 '-ac', '2',
                 '-y',
                 str(self.system_file)
-            ]
-            self.system_process = subprocess.Popen(
-                cmd_system,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                stdin=subprocess.PIPE,
-                preexec_fn=os.setsid
-            )
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.PIPE,
+            preexec_fn=os.setsid
+        )
+
+    def start(self):
+        """Запуск захвата аудио"""
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        self.running = True
+
+        if self.record_mic:
+            self._start_mic_capture()
+        if self.record_system:
+            self._start_system_capture()
 
     def pause(self):
         """Пауза"""
@@ -213,24 +222,38 @@ class AudioCapture:
 
     def toggle_mic(self, enabled):
         """Включить/выключить микрофон"""
-        if self.mic_process and self.running:
+        self.mic_enabled = enabled
+        if not self.running:
+            return
+
+        if enabled and self.mic_process is None:
             try:
-                if enabled:
-                    os.killpg(os.getpgid(self.mic_process.pid), signal.SIGCONT)
-                else:
-                    os.killpg(os.getpgid(self.mic_process.pid), signal.SIGSTOP)
-            except:
+                self._start_mic_capture()
+            except Exception as error:
+                print(f"Не удалось запустить захват микрофона: {error}")
+        elif self.mic_process:
+            try:
+                signal_to_send = signal.SIGCONT if enabled else signal.SIGSTOP
+                os.killpg(os.getpgid(self.mic_process.pid), signal_to_send)
+            except Exception:
                 pass
 
     def toggle_system(self, enabled):
         """Включить/выключить системный звук"""
-        if self.system_process and self.running:
+        self.system_enabled = enabled
+        if not self.running:
+            return
+
+        if enabled and self.system_process is None:
             try:
-                if enabled:
-                    os.killpg(os.getpgid(self.system_process.pid), signal.SIGCONT)
-                else:
-                    os.killpg(os.getpgid(self.system_process.pid), signal.SIGSTOP)
-            except:
+                self._start_system_capture()
+            except Exception as error:
+                print(f"Не удалось запустить захват системного звука: {error}")
+        elif self.system_process:
+            try:
+                signal_to_send = signal.SIGCONT if enabled else signal.SIGSTOP
+                os.killpg(os.getpgid(self.system_process.pid), signal_to_send)
+            except Exception:
                 pass
 
     def stop(self):
