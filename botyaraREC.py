@@ -5,6 +5,7 @@ botyaraREC - Screen Recorder для слабого железа
 """
 
 import tkinter as tk
+from tkinter import font as tkfont
 from tkinter import ttk, filedialog, messagebox
 import threading
 import sys
@@ -27,6 +28,8 @@ class botyaraREC:
 
         # Темная тема
         self.setup_dark_theme()
+        self.font_family = tkfont.nametofont("TkDefaultFont").actual("family")
+        self.fixed_font_family = tkfont.nametofont("TkFixedFont").actual("family")
 
         # Переменные состояния
         self.recording = False
@@ -202,18 +205,18 @@ class botyaraREC:
 
         # Заголовок
         title = ttk.Label(main_frame, text="botyaraREC",
-                         font=("Arial", 24, "bold"))
+                         font=(self.font_family, 24, "bold"))
         title.pack(pady=(0, 20))
 
         # Таймер
         self.timer_label = tk.Label(main_frame, text="00:00:00",
-                                    font=("Courier", 32, "bold"),
+                                    font=(self.fixed_font_family, 32, "bold"),
                                     bg=self.colors['bg'], fg=self.colors['fg'])
         self.timer_label.pack(pady=10)
 
         # Статус
         self.status_label = ttk.Label(main_frame, text="Готов к записи",
-                                     font=("Arial", 11))
+                                     font=(self.font_family, 11))
         self.status_label.pack(pady=5)
 
         # Фрейм для кнопок записи
@@ -222,7 +225,7 @@ class botyaraREC:
 
         # Кнопка записи/стоп
         self.rec_button = tk.Button(controls_frame, text="● REC",
-                                    font=("Arial", 14, "bold"),
+                                    font=(self.font_family, 14, "bold"),
                                     bg=self.colors['rec'],
                                     fg="white",
                                     activebackground=self.colors['rec_active'],
@@ -235,7 +238,7 @@ class botyaraREC:
 
         # Кнопка паузы
         self.pause_button = tk.Button(controls_frame, text="⏸ PAUSE",
-                                      font=("Arial", 12),
+                                      font=(self.font_family, 12),
                                       bg=self.colors['pause'],
                                       fg="black",
                                       activebackground=self.colors['pause_active'],
@@ -265,7 +268,7 @@ class botyaraREC:
         mic_select_frame.pack(fill=tk.X, pady=(0, 8), padx=(25, 0))
 
         ttk.Label(mic_select_frame, text="Источник:",
-                 font=("Arial", 9)).pack(side=tk.LEFT, padx=(0, 5))
+                 font=(self.font_family, 9)).pack(side=tk.LEFT, padx=(0, 5))
 
         # Красивые имена для источников
         self.mic_display_names = {}
@@ -300,7 +303,7 @@ class botyaraREC:
                                      values=display_list,
                                      state='readonly',
                                      width=30,
-                                     font=("Arial", 9))
+                                     font=(self.font_family, 9))
         self.mic_combo.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self.mic_combo.bind('<<ComboboxSelected>>', self.on_mic_selected)
 
@@ -313,14 +316,14 @@ class botyaraREC:
         path_frame = ttk.Frame(main_frame)
         path_frame.pack(pady=10, fill=tk.X)
 
-        ttk.Label(path_frame, text="Сохранить в:", font=("Arial", 9)).pack(anchor=tk.W)
+        ttk.Label(path_frame, text="Сохранить в:", font=(self.font_family, 9)).pack(anchor=tk.W)
 
         path_entry_frame = ttk.Frame(path_frame)
         path_entry_frame.pack(fill=tk.X, pady=5)
 
         self.path_var = tk.StringVar(value=self.output_path)
         path_entry = ttk.Entry(path_entry_frame, textvariable=self.path_var,
-                              font=("Arial", 9))
+                              font=(self.font_family, 9))
         path_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
 
         browse_btn = ttk.Button(path_entry_frame, text="Обзор...",
@@ -332,7 +335,7 @@ class botyaraREC:
         hotkeys_frame.pack(pady=10)
 
         ttk.Label(hotkeys_frame, text="Горячие клавиши: F8 - Старт/Стоп | F9 - Пауза | F10 - Мут микро",
-                 font=("Arial", 8), foreground="#888888").pack()
+                 font=(self.font_family, 8), foreground="#888888").pack()
 
     def on_mic_selected(self, event=None):
         """Обработка выбора микрофона"""
