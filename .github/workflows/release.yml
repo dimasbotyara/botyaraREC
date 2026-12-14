@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Linux build headers for pynput's evdev dependency
         run: |
@@ -28,7 +28,7 @@ jobs:
           sudo apt-get install --no-install-recommends -y build-essential python3-dev
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -46,31 +46,85 @@ jobs:
       - name: Check installed dependencies
         run: python -m pip check
 
-  release:
-    name: Publish source release
-    if: startsWith(github.ref, 'refs/tags/v')
+  build:
+    name: Build Linux x86_64 executable
     needs: checks
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Install Linux packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential patchelf python3-dev python3-tk python3-venv
+
+      - name: Install Python runtime and build dependencies
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -r requirements.txt -r requirements-build.txt
+          .venv/bin/python -c "import tkinter; print('Tk', tkinter.TkVersion)"
+
+      - name: Build executable and distributable bundle
+        run: |
+          set -euo pipefail
+          .venv/bin/python -m PyInstaller \
+            --clean --noconfirm --onefile --name botyaraREC \
+            --collect-all pynput --collect-all Xlib --collect-all evdev \
+            botyaraREC.py
+          bundle_dir="botyaraREC-linux-x86_64"
+          mkdir -p "release-bundle/${bundle_dir}"
+          install -m 755 dist/botyaraREC "release-bundle/${bundle_dir}/botyaraREC"
+          cp README.md LICENSE "release-bundle/${bundle_dir}/"
+          tar -czf "${bundle_dir}.tar.gz" -C release-bundle "${bundle_dir}"
+          test -x "release-bundle/${bundle_dir}/botyaraREC"
+
+      - name: Upload executable bundle for release
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-x86_64-bundle
+          path: botyaraREC-linux-x86_64.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    name: Publish executable and source release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs:
+      - checks
+      - build
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - name: Check out tagged source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - name: Build source archives
+      - name: Download executable bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: linux-x86_64-bundle
+          path: dist
+
+      - name: Build source archives and checksums
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           mkdir -p dist
+          mv dist/botyaraREC-linux-x86_64.tar.gz \
+            "dist/botyaraREC-${RELEASE_TAG}-linux-x86_64.tar.gz"
           archive_root="botyaraREC-${RELEASE_TAG}/"
           git archive --format=tar.gz --prefix="${archive_root}" "${GITHUB_SHA}" \
             > "dist/botyaraREC-${RELEASE_TAG}-source.tar.gz"
           git archive --format=zip --prefix="${archive_root}" "${GITHUB_SHA}" \
             > "dist/botyaraREC-${RELEASE_TAG}-source.zip"
           (cd dist && sha256sum \
+            "botyaraREC-${RELEASE_TAG}-linux-x86_64.tar.gz" \
             "botyaraREC-${RELEASE_TAG}-source.tar.gz" \
             "botyaraREC-${RELEASE_TAG}-source.zip" > SHA256SUMS.txt)
 
@@ -80,6 +134,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           gh release create "${RELEASE_TAG}" \
+            "dist/botyaraREC-${RELEASE_TAG}-linux-x86_64.tar.gz" \
             "dist/botyaraREC-${RELEASE_TAG}-source.tar.gz" \
             "dist/botyaraREC-${RELEASE_TAG}-source.zip" \
             dist/SHA256SUMS.txt \

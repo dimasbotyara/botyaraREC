@@ -172,12 +172,13 @@ botyaraREC/
 ├── capture.py            # 🎥 VideoCapture + AudioCapture (ffmpeg subprocesses)
 ├── encoder.py            # 🎞️ VideoEncoder — RAW → MP4, mixing, cleanup
 ├── hotkeys.py            # ⌨️ HotkeyManager — pynput listener
-├── requirements.txt
-├── tests/                # Standard-library tests for paths and settings
+├── requirements.txt      # Runtime Python dependencies
+├── requirements-build.txt # PyInstaller build dependency
+├── tests/                 # Standard-library tests for paths and settings
 └── LICENSE
 ```
 
-Python dependencies are listed in `requirements.txt` (`pynput`). Tkinter is part of Python's standard library (some Linux distributions package it separately); `ffmpeg` and `pactl` are system executables documented above.
+Runtime Python dependencies are listed in `requirements.txt` (`pynput`); the executable release is built with PyInstaller from `requirements-build.txt`. Tkinter is part of Python's standard library (some Linux distributions package it separately); `ffmpeg` and `pactl` are system executables documented above.
 
 ---
 
@@ -263,13 +264,25 @@ Not built in — but you can call `self.toggle_recording_threaded()` from `__ini
 
 ## 📦 CI releases
 
-Pushing a version tag such as `v0.1.0` runs the GitHub Actions checks, then creates a GitHub Release with source `.tar.gz` and `.zip` archives plus SHA-256 checksums. The source archives are built from the tagged commit and contain all Git-tracked application files and resources. This is a source release, not a self-contained Linux executable; `ffmpeg`, `pactl`, X11, PulseAudio/PipeWire-Pulse, and Tkinter still need to be installed on the host.
+Pushing a version tag such as `v0.1.1` runs the GitHub Actions checks and creates a GitHub Release with:
+
+- A **Linux x86_64 one-file executable bundle** (`botyaraREC-<tag>-linux-x86_64.tar.gz`), built with PyInstaller. Python and `pip` are not needed on the target machine. Extract and launch it with:
+
+  ```bash
+  tar -xzf botyaraREC-<tag>-linux-x86_64.tar.gz
+  cd botyaraREC-linux-x86_64
+  ./botyaraREC
+  ```
+- Source `.tar.gz` and `.zip` archives containing the tagged, Git-tracked files and resources.
+- `SHA256SUMS.txt` checksums for all three archives.
+
+The executable still needs host system services/tools: `ffmpeg`, `pactl`, X11, and PulseAudio/PipeWire-Pulse (plus compatible Linux system libraries). Download the [latest release](https://github.com/dimasbotyara/botyaraREC/releases/latest).
 
 To publish a release after changes have landed on `main`:
 
 ```bash
-git tag -a v0.1.0 -m "Release v0.1.0"
-git push origin v0.1.0
+git tag -a v0.1.1 -m "Release v0.1.1"
+git push origin v0.1.1
 ```
 
 The workflow validates tags beginning with `v` before publishing.
