@@ -15,6 +15,17 @@ from encoder import VideoEncoder
 from hotkeys import HotkeyManager
 from app_paths import get_cache_dir, resource_path
 from app_settings import load_settings, save_settings
+from quality import (
+    DEFAULT_FPS,
+    FPS_OPTIONS,
+    NATIVE_RESOLUTION,
+    available_resolution_choices,
+    coerce_resolution_choice,
+    describe_resolution,
+    output_size,
+    raw_megabytes_per_second,
+    screen_capture_size,
+)
 from datetime import datetime
 import time
 import subprocess
@@ -23,7 +34,6 @@ class botyaraREC:
     def __init__(self, root):
         self.root = root
         self.root.title("botyaraREC")
-        self.root.geometry("500x480")
         self.root.resizable(False, False)
 
         # Темная тема
@@ -48,6 +58,14 @@ class botyaraREC:
         self.system_audio_enabled = self.settings.get("record_system", True)
         self.temp_dir = get_cache_dir() / "temp_recording"
         self.output_path = self.make_default_output_path()
+
+        # Качество записи: захват идёт в нативном разрешении экрана,
+        # выбранное разрешение применяется при кодировании.
+        self.native_size = screen_capture_size(
+            self.root.winfo_screenwidth(), self.root.winfo_screenheight())
+        self.fps = self.settings.get("fps", DEFAULT_FPS)
+        self.resolution_choice = coerce_resolution_choice(
+            self.settings.get("resolution", NATIVE_RESOLUTION), self.native_size)
 
         # Аудио источники
         self.audio_sources = []
@@ -90,6 +108,8 @@ class botyaraREC:
         values = {
             "microphone_source": self.selected_mic_source,
             "output_directory": str(Path(self.output_path).expanduser().parent.resolve()),
+            "fps": self.fps,
+            "resolution": self.resolution_choice,
         }
         if hasattr(self, "mic_var"):
             values["record_mic"] = bool(self.mic_var.get())
@@ -152,10 +172,14 @@ class botyaraREC:
 
     def setup_dark_theme(self):
         """Настройка темной темы"""
-        bg_color = "#2b2b2b"
-        fg_color = "#ffffff"
-        button_bg = "#3c3c3c"
-        button_active = "#4c4c4c"
+        bg_color = "#1e1f22"
+        card_color = "#2b2d31"
+        fg_color = "#f2f3f5"
+        muted_color = "#9ca3af"
+        field_color = "#313338"
+        button_bg = "#3a3d44"
+        button_active = "#4a4e57"
+        accent_color = "#5b9dff"
 
         self.root.configure(bg=bg_color)
 
@@ -163,112 +187,181 @@ class botyaraREC:
         style.theme_use('clam')
 
         style.configure(".", background=bg_color, foreground=fg_color,
-                       fieldbackground=bg_color, borderwidth=0)
+                        fieldbackground=field_color, borderwidth=0)
         style.configure("TFrame", background=bg_color)
         style.configure("TLabel", background=bg_color, foreground=fg_color)
+        style.configure("Title.TLabel", background=bg_color, foreground=fg_color,
+                        font=(self.font_family_for_style(), 22, "bold"))
+        style.configure("Muted.TLabel", background=bg_color, foreground=muted_color,
+                        font=(self.font_family_for_style(), 9))
+
         style.configure("TButton", background=button_bg, foreground=fg_color,
-                       borderwidth=1, focuscolor='none', padding=6)
+                        borderwidth=0, focuscolor='none', padding=(10, 6))
         style.map("TButton", background=[('active', button_active)])
 
-        # Стиль для Combobox
-        style.configure("TCombobox",
-                       fieldbackground=button_bg,
-                       background=button_bg,
-                       foreground=fg_color,
-                       arrowcolor=fg_color,
-                       borderwidth=1,
-                       relief=tk.FLAT)
-        style.map('TCombobox',
-                 fieldbackground=[('readonly', button_bg)],
-                 selectbackground=[('readonly', button_bg)],
-                 selectforeground=[('readonly', fg_color)])
+        # Группы настроек (карточки)
+        style.configure("TLabelframe", background=bg_color,
+                        bordercolor=card_color, lightcolor=card_color,
+                        darkcolor=card_color, relief=tk.FLAT)
+        style.configure("TLabelframe.Label", background=bg_color,
+                        foreground=accent_color,
+                        font=(self.font_family_for_style(), 10, "bold"))
 
-        # Кастомные цвета для кнопок
+        style.configure("TCheckbutton", background=bg_color, foreground=fg_color,
+                        indicatorbackground=field_color,
+                        indicatorforeground=accent_color, focuscolor='none')
+        style.map("TCheckbutton", background=[('active', bg_color)])
+
+        style.configure("TEntry", fieldbackground=field_color, foreground=fg_color,
+                        insertcolor=fg_color, bordercolor=button_bg, padding=4)
+
+        style.configure("TCombobox", fieldbackground=field_color,
+                        background=button_bg, foreground=fg_color,
+                        arrowcolor=fg_color, bordercolor=button_bg,
+                        padding=3, relief=tk.FLAT)
+        style.map('TCombobox',
+                  fieldbackground=[('readonly', field_color),
+                                   ('disabled', card_color)],
+                  foreground=[('disabled', muted_color)],
+                  selectbackground=[('readonly', field_color)],
+                  selectforeground=[('readonly', fg_color)])
+
+        # Выпадающие списки комбобоксов
+        self.root.option_add('*TCombobox*Listbox.background', field_color)
+        self.root.option_add('*TCombobox*Listbox.foreground', fg_color)
+        self.root.option_add('*TCombobox*Listbox.selectBackground', accent_color)
+        self.root.option_add('*TCombobox*Listbox.selectForeground', "white")
+        self.root.option_add('*TCombobox*Listbox.font',
+                             (self.font_family_for_style(), 10))
+
+        # Цвета кнопок и статусов
         self.colors = {
             'bg': bg_color,
+            'card': card_color,
             'fg': fg_color,
+            'muted': muted_color,
+            'accent': accent_color,
+            'ok': '#4ade80',
             'button': button_bg,
             'button_active': button_active,
-            'rec': '#dc3545',
-            'rec_active': '#c82333',
-            'pause': '#ffc107',
-            'pause_active': '#e0a800',
-            'stop': '#6c757d',
-            'stop_active': '#5a6268'
+            'rec': '#e5484d',
+            'rec_active': '#c93c40',
+            'pause': '#f5b400',
+            'pause_active': '#d99e00',
+            'stop': '#6b7280',
+            'stop_active': '#555b66'
         }
+
+    def font_family_for_style(self):
+        """Семейство шрифта по умолчанию (нужно до создания виджетов)."""
+        return tkfont.nametofont("TkDefaultFont").actual("family")
 
     def create_widgets(self):
         """Создание интерфейса"""
-        # Основной фрейм
-        main_frame = ttk.Frame(self.root, padding="20")
+        main_frame = ttk.Frame(self.root, padding=(24, 18))
         main_frame.pack(fill=tk.BOTH, expand=True)
 
-        # Заголовок
-        title = ttk.Label(main_frame, text="botyaraREC",
-                         font=(self.font_family, 24, "bold"))
-        title.pack(pady=(0, 20))
+        # Шапка
+        header = ttk.Frame(main_frame)
+        header.pack(fill=tk.X)
+        ttk.Label(header, text="botyaraREC", style="Title.TLabel").pack(side=tk.LEFT)
+        ttk.Label(header, text="RAW → MP4", style="Muted.TLabel").pack(
+            side=tk.LEFT, padx=(10, 0), pady=(10, 0))
 
-        # Таймер
-        self.timer_label = tk.Label(main_frame, text="00:00:00",
-                                    font=(self.fixed_font_family, 32, "bold"),
-                                    bg=self.colors['bg'], fg=self.colors['fg'])
-        self.timer_label.pack(pady=10)
+        # Карточка таймера и статуса
+        display = tk.Frame(main_frame, bg=self.colors['card'], padx=20, pady=12)
+        display.pack(fill=tk.X, pady=(14, 0))
 
-        # Статус
-        self.status_label = ttk.Label(main_frame, text="Готов к записи",
-                                     font=(self.font_family, 11))
-        self.status_label.pack(pady=5)
+        self.timer_label = tk.Label(display, text="00:00:00",
+                                    font=(self.fixed_font_family, 34, "bold"),
+                                    bg=self.colors['card'], fg=self.colors['fg'])
+        self.timer_label.pack()
 
-        # Фрейм для кнопок записи
+        self.status_label = tk.Label(display, text="●  Готов к записи",
+                                     font=(self.font_family, 11),
+                                     bg=self.colors['card'], fg=self.colors['ok'])
+        self.status_label.pack(pady=(2, 0))
+
+        # Кнопки записи
         controls_frame = ttk.Frame(main_frame)
-        controls_frame.pack(pady=20)
+        controls_frame.pack(pady=16)
 
-        # Кнопка записи/стоп
-        self.rec_button = tk.Button(controls_frame, text="● REC",
+        self.rec_button = tk.Button(controls_frame, text="●  REC",
                                     font=(self.font_family, 14, "bold"),
                                     bg=self.colors['rec'],
                                     fg="white",
                                     activebackground=self.colors['rec_active'],
                                     activeforeground="white",
-                                    relief=tk.FLAT,
-                                    padx=30, pady=10,
+                                    disabledforeground="#dddddd",
+                                    relief=tk.FLAT, bd=0,
+                                    padx=34, pady=12,
                                     cursor="hand2",
                                     command=self.toggle_recording_threaded)
-        self.rec_button.pack(side=tk.LEFT, padx=5)
+        self.rec_button.pack(side=tk.LEFT, padx=6)
 
-        # Кнопка паузы
-        self.pause_button = tk.Button(controls_frame, text="⏸ PAUSE",
-                                      font=(self.font_family, 12),
+        self.pause_button = tk.Button(controls_frame, text="⏸  PAUSE",
+                                      font=(self.font_family, 12, "bold"),
                                       bg=self.colors['pause'],
                                       fg="black",
                                       activebackground=self.colors['pause_active'],
                                       activeforeground="black",
-                                      relief=tk.FLAT,
-                                      padx=20, pady=10,
+                                      disabledforeground="#555555",
+                                      relief=tk.FLAT, bd=0,
+                                      padx=22, pady=12,
                                       cursor="hand2",
                                       state=tk.DISABLED,
                                       command=self.toggle_pause)
-        self.pause_button.pack(side=tk.LEFT, padx=5)
+        self.pause_button.pack(side=tk.LEFT, padx=6)
 
-        # Фрейм для настроек аудио
-        audio_frame = ttk.Frame(main_frame)
-        audio_frame.pack(pady=15, fill=tk.X)
+        # Качество: FPS и разрешение
+        quality_frame = ttk.LabelFrame(main_frame, text="🎬 Качество",
+                                       padding=(14, 8))
+        quality_frame.pack(fill=tk.X, pady=(4, 6))
+        quality_frame.columnconfigure(1, weight=1)
 
-        # Чекбоксы
+        ttk.Label(quality_frame, text="Частота кадров (FPS):").grid(
+            row=0, column=0, sticky=tk.W, pady=4)
+        self.fps_var = tk.StringVar(value=f"{self.fps} FPS")
+        self.fps_combo = ttk.Combobox(
+            quality_frame, textvariable=self.fps_var, state='readonly',
+            values=[f"{fps} FPS" for fps in FPS_OPTIONS], width=14)
+        self.fps_combo.grid(row=0, column=1, sticky=tk.E, pady=4)
+        self.fps_combo.bind('<<ComboboxSelected>>', self.on_quality_selected)
+
+        ttk.Label(quality_frame, text="Разрешение:").grid(
+            row=1, column=0, sticky=tk.W, pady=4)
+        choices = available_resolution_choices(self.native_size)
+        self.resolution_values = {}
+        for choice in choices:
+            self.resolution_values[describe_resolution(choice, self.native_size)] = choice
+        self.resolution_var = tk.StringVar(
+            value=describe_resolution(self.resolution_choice, self.native_size))
+        self.resolution_combo = ttk.Combobox(
+            quality_frame, textvariable=self.resolution_var, state='readonly',
+            values=list(self.resolution_values.keys()), width=26)
+        self.resolution_combo.grid(row=1, column=1, sticky=tk.E, pady=4)
+        self.resolution_combo.bind('<<ComboboxSelected>>', self.on_quality_selected)
+
+        self.quality_hint = ttk.Label(quality_frame, style="Muted.TLabel",
+                                      wraplength=440, justify=tk.LEFT)
+        self.quality_hint.grid(row=2, column=0, columnspan=2, sticky=tk.W, pady=(6, 0))
+        self.update_quality_hint()
+
+        # Аудио
+        audio_frame = ttk.LabelFrame(main_frame, text="🎤 Аудио", padding=(14, 8))
+        audio_frame.pack(fill=tk.X, pady=6)
+
         self.mic_var = tk.BooleanVar(value=self.settings.get("record_mic", True))
         self.system_var = tk.BooleanVar(value=self.settings.get("record_system", True))
 
-        mic_check = ttk.Checkbutton(audio_frame, text="🎤 Микрофон",
-                                   variable=self.mic_var,
-                                   command=self.toggle_mic)
-        mic_check.pack(anchor=tk.W, pady=3)
+        ttk.Checkbutton(audio_frame, text="Микрофон",
+                        variable=self.mic_var,
+                        command=self.toggle_mic).pack(anchor=tk.W, pady=2)
 
-        # Выбор микрофона
         mic_select_frame = ttk.Frame(audio_frame)
-        mic_select_frame.pack(fill=tk.X, pady=(0, 8), padx=(25, 0))
+        mic_select_frame.pack(fill=tk.X, pady=(2, 6), padx=(26, 0))
 
-        ttk.Label(mic_select_frame, text="Источник:",
-                 font=(self.font_family, 9)).pack(side=tk.LEFT, padx=(0, 5))
+        ttk.Label(mic_select_frame, text="Источник:").pack(side=tk.LEFT, padx=(0, 8))
 
         # Красивые имена для источников
         self.mic_display_names = {}
@@ -276,7 +369,7 @@ class botyaraREC:
 
         for source in self.audio_sources:
             if 'easyeffects_source' in source:
-                display = "EasyEffects (рекомендуется) 🎧"
+                display = "EasyEffects (рекомендуется)"
             elif 'easyeffects' in source and 'monitor' in source:
                 display = "EasyEffects Monitor"
             elif 'analog-stereo' in source and 'input' in source:
@@ -299,43 +392,94 @@ class botyaraREC:
 
         self.mic_combo_var = tk.StringVar(value=selected_display)
         self.mic_combo = ttk.Combobox(mic_select_frame,
-                                     textvariable=self.mic_combo_var,
-                                     values=display_list,
-                                     state='readonly',
-                                     width=30,
-                                     font=(self.font_family, 9))
+                                      textvariable=self.mic_combo_var,
+                                      values=display_list,
+                                      state='readonly',
+                                      width=30)
         self.mic_combo.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self.mic_combo.bind('<<ComboboxSelected>>', self.on_mic_selected)
 
-        system_check = ttk.Checkbutton(audio_frame, text="🔊 Звуки системы",
-                                      variable=self.system_var,
-                                      command=self.toggle_system_audio)
-        system_check.pack(anchor=tk.W, pady=3)
+        ttk.Checkbutton(audio_frame, text="Звуки системы",
+                        variable=self.system_var,
+                        command=self.toggle_system_audio).pack(anchor=tk.W, pady=2)
 
-        # Выбор пути сохранения
-        path_frame = ttk.Frame(main_frame)
-        path_frame.pack(pady=10, fill=tk.X)
-
-        ttk.Label(path_frame, text="Сохранить в:", font=(self.font_family, 9)).pack(anchor=tk.W)
+        # Сохранение
+        path_frame = ttk.LabelFrame(main_frame, text="💾 Сохранить в",
+                                    padding=(14, 8))
+        path_frame.pack(fill=tk.X, pady=6)
 
         path_entry_frame = ttk.Frame(path_frame)
-        path_entry_frame.pack(fill=tk.X, pady=5)
+        path_entry_frame.pack(fill=tk.X)
 
         self.path_var = tk.StringVar(value=self.output_path)
-        path_entry = ttk.Entry(path_entry_frame, textvariable=self.path_var,
-                              font=(self.font_family, 9))
-        path_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        path_entry = ttk.Entry(path_entry_frame, textvariable=self.path_var)
+        path_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
 
         browse_btn = ttk.Button(path_entry_frame, text="Обзор...",
-                               command=self.browse_output)
+                                command=self.browse_output)
         browse_btn.pack(side=tk.LEFT)
 
-        # Горячие клавиши
-        hotkeys_frame = ttk.Frame(main_frame)
-        hotkeys_frame.pack(pady=10)
+        # Подсказка по горячим клавишам
+        hotkeys_frame = tk.Frame(main_frame, bg=self.colors['bg'])
+        hotkeys_frame.pack(pady=(12, 0))
 
-        ttk.Label(hotkeys_frame, text="Горячие клавиши: F8 - Старт/Стоп | F9 - Пауза | F10 - Мут микро",
-                 font=(self.font_family, 8), foreground="#888888").pack()
+        for key, action in (("F8", "старт / стоп"), ("F9", "пауза"),
+                            ("F10", "микрофон")):
+            chip = tk.Frame(hotkeys_frame, bg=self.colors['card'], padx=8, pady=3)
+            chip.pack(side=tk.LEFT, padx=4)
+            tk.Label(chip, text=key, font=(self.fixed_font_family, 9, "bold"),
+                     bg=self.colors['card'], fg=self.colors['fg']).pack(side=tk.LEFT)
+            tk.Label(chip, text=f"  {action}", font=(self.font_family, 9),
+                     bg=self.colors['card'], fg=self.colors['muted']).pack(side=tk.LEFT)
+
+        self.fit_window()
+
+    def fit_window(self):
+        """Подогнать размер окна под содержимое и разместить по центру."""
+        self.root.update_idletasks()
+        width = max(self.root.winfo_reqwidth(), 540)
+        height = self.root.winfo_reqheight()
+        x = max((self.root.winfo_screenwidth() - width) // 2, 0)
+        y = max((self.root.winfo_screenheight() - height) // 3, 0)
+        self.root.geometry(f"{width}x{height}+{x}+{y}")
+
+    def set_status(self, text, kind="busy"):
+        """Обновить строку статуса с цветом, соответствующим состоянию."""
+        color = {
+            "ready": self.colors['ok'],
+            "recording": self.colors['rec'],
+            "paused": self.colors['pause'],
+            "busy": self.colors['accent'],
+        }.get(kind, self.colors['fg'])
+        self.status_label.config(text=text, fg=color)
+
+    def set_quality_controls(self, enabled):
+        """FPS и разрешение нельзя менять во время записи и кодирования."""
+        self.fps_combo.config(state='readonly' if enabled else 'disabled')
+        self.resolution_combo.config(state='readonly' if enabled else 'disabled')
+
+    def on_quality_selected(self, event=None):
+        """Сохранить выбранные FPS и разрешение."""
+        try:
+            self.fps = int(self.fps_var.get().split()[0])
+        except (ValueError, IndexError):
+            self.fps = DEFAULT_FPS
+        self.resolution_choice = self.resolution_values.get(
+            self.resolution_var.get(), NATIVE_RESOLUTION)
+        self.update_quality_hint()
+        self.persist_settings()
+
+    def update_quality_hint(self):
+        """Показать, что будет записано и сколько места займёт RAW."""
+        raw_mb = raw_megabytes_per_second(self.native_size, self.fps)
+        text = (f"Захват: {self.native_size[0]}×{self.native_size[1]} @ {self.fps} FPS, "
+                f"≈ {raw_mb:.0f} МБ/с на диск (RAW).")
+        output = output_size(self.resolution_choice, self.native_size)
+        if output != self.native_size:
+            text += f" MP4 будет масштабирован до {output[0]}×{output[1]} после остановки."
+        else:
+            text += " MP4 сохранится в нативном разрешении."
+        self.quality_hint.config(text=text)
 
     def on_mic_selected(self, event=None):
         """Обработка выбора микрофона"""
@@ -371,8 +515,8 @@ class botyaraREC:
 
             # Создаем захватчики
             self.video_capture = VideoCapture(
-                resolution=(1440, 900),
-                fps=30,
+                resolution=self.native_size,
+                fps=self.fps,
                 output_dir=self.temp_dir
             )
 
@@ -400,16 +544,17 @@ class botyaraREC:
             self.root.after(0, self.update_timer)
 
         except Exception as e:
-            self.root.after(0, lambda: messagebox.showerror("Ошибка", f"Не удалось начать запись:\n{str(e)}"))
+            self.root.after(0, lambda err=e: messagebox.showerror("Ошибка", f"Не удалось начать запись:\n{str(err)}"))
 
     def _update_gui_recording(self):
         """Обновление GUI при старте записи"""
         self.rec_button.config(text="⬛ STOP", bg=self.colors['stop'],
                               activebackground=self.colors['stop_active'])
         self.pause_button.config(state=tk.NORMAL)
-        self.status_label.config(text="● Идет запись...")
+        self.set_status("●  Идет запись...", "recording")
         # Блокируем выбор микрофона во время записи
         self.mic_combo.config(state=tk.DISABLED)
+        self.set_quality_controls(False)
 
     def stop_recording(self):
         """Остановить запись"""
@@ -417,7 +562,7 @@ class botyaraREC:
             return
 
         # Обновляем статус
-        self.root.after(0, lambda: self.status_label.config(text="Останавливаем запись..."))
+        self.root.after(0, lambda: self.set_status("Останавливаем запись..."))
 
         # Останавливаем захват
         if self.video_capture:
@@ -441,20 +586,21 @@ class botyaraREC:
         """Кодирование видео (уже в отдельном потоке)"""
         try:
             self.encoding = True
-            self.root.after(0, lambda: self.status_label.config(text="⚙️ Кодирование видео (это займёт время, комп будет тормозить)..."))
+            self.root.after(0, lambda: self.set_status("⚙️ Кодирование видео (это займёт время, комп будет тормозить)..."))
 
             encoder = VideoEncoder(
                 temp_dir=self.temp_dir,
                 output_path=self.output_path,
-                fps=30,
-                resolution=(1440, 900),
+                fps=self.fps,
+                resolution=self.native_size,
+                output_resolution=output_size(self.resolution_choice, self.native_size),
                 apply_denoise_mic=False  # Шумодав отключён, т.к. используется EasyEffects
             )
 
             encoder.encode()
 
             # Очистка временных файлов
-            self.root.after(0, lambda: self.status_label.config(text="🧹 Очистка временных файлов..."))
+            self.root.after(0, lambda: self.set_status("🧹 Очистка временных файлов..."))
             encoder.cleanup()
 
             # Готово
@@ -463,7 +609,7 @@ class botyaraREC:
 
         except Exception as e:
             self.encoding = False
-            self.root.after(0, lambda: messagebox.showerror("Ошибка кодирования", str(e)))
+            self.root.after(0, lambda err=e: messagebox.showerror("Ошибка кодирования", str(err)))
             self.root.after(0, self.reset_gui)
 
     def encoding_complete(self):
@@ -478,7 +624,8 @@ class botyaraREC:
                               state=tk.NORMAL)
         self.pause_button.config(state=tk.DISABLED)
         self.mic_combo.config(state='readonly')  # Разблокируем выбор микрофона
-        self.status_label.config(text="Готов к записи")
+        self.set_quality_controls(True)
+        self.set_status("●  Готов к записи", "ready")
         self.timer_label.config(text="00:00:00")
 
         # Генерируем новое имя файла, сохраняя выбранный каталог.
@@ -498,14 +645,14 @@ class botyaraREC:
             if self.audio_capture:
                 self.audio_capture.pause()
             self.pause_button.config(text="▶ RESUME")
-            self.status_label.config(text="⏸ Пауза")
+            self.set_status("⏸  Пауза", "paused")
         else:
             if self.video_capture:
                 self.video_capture.resume()
             if self.audio_capture:
                 self.audio_capture.resume()
             self.pause_button.config(text="⏸ PAUSE")
-            self.status_label.config(text="● Идет запись...")
+            self.set_status("●  Идет запись...", "recording")
 
     def toggle_mic(self):
         """Переключить микрофон"""

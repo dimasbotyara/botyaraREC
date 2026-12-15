@@ -57,12 +57,19 @@ The encoder is smart about which streams exist:
 
 Audio denoising (`afftdn`) is **optional** and disabled by default — because if you're running EasyEffects, you've already handled noise on the source side, and double-denoising makes voices sound weird.
 
+### 🎬 Quality Settings
+- **FPS** — 15, 24, 25, 30 (default), 48 or 60
+- **Resolution** — the screen's native size (default), or 720p / 900p / 1080p / 1440p. Presets larger than your screen are hidden
+- Capture always runs at native resolution, so the RAW stage stays cheap; the chosen resolution is applied **during encoding** (`scale` filter)
+- A hint under the controls shows the approximate RAW disk write speed (MB/s) for the current choice
+- FPS and resolution are locked while recording and encoding, and remembered between launches
+
 ### 🖥️ Simple, Focused UI
-- Big `Tkinter` window, dark theme, no clutter
-- Giant monospace timer (`HH:MM:SS`)
+- Dark theme with clearly grouped sections: **Качество**, **Аудио**, **Сохранить в**
+- Giant monospace timer (`HH:MM:SS`) with a colour-coded status line (ready / recording / paused / working)
 - One **● REC** button that becomes **⬛ STOP**
 - One **⏸ PAUSE** button
-- Audio source pickers, path picker, done
+- Hotkey hints shown as key chips at the bottom
 
 ### 🧹 Self-Cleaning
 - RAW intermediate files are stored in the operating system's user cache, never in the project directory
@@ -73,9 +80,10 @@ Audio denoising (`afftdn`) is **optional** and disabled by default — because i
 - Default location: `~/Videos/recording_YYYYMMDD_HHMMSS.mp4`
 - Or pick any path via the **Обзор...** button
 - H.264 (`libx264`), CRF 23, `yuv420p` pixel format → plays everywhere, including Discord, phones, and browsers
+- Resolution and FPS follow the **Качество** settings
 
 ### 🗂️ User data and resources
-- Preferences are saved to the OS configuration directory (on Linux: `$XDG_CONFIG_HOME/botyaraREC/settings.json`, or `~/.config/botyaraREC/settings.json` by default).
+- Preferences (including FPS and resolution) are saved to the OS configuration directory (on Linux: `$XDG_CONFIG_HOME/botyaraREC/settings.json`, or `~/.config/botyaraREC/settings.json` by default).
 - Temporary RAW recordings go to the OS cache directory (on Linux: `$XDG_CACHE_HOME/botyaraREC/temp_recording`, or `~/.cache/botyaraREC/temp_recording` by default).
 - The app has no external image, audio, or font assets today; Tkinter widgets use fonts and emoji available on the system. `resource_path()` resolves future resources relative to the source tree or a PyInstaller bundle, independent of the current working directory.
 
