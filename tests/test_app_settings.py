@@ -16,6 +16,8 @@ class AppSettingsTests(unittest.TestCase):
                 "record_mic": False,
                 "record_system": True,
                 "output_directory": str(Path(temporary_directory) / "Videos"),
+                "fps": 60,
+                "resolution": "1280x720",
             }
             with patch("app_settings.get_config_dir", return_value=config_directory):
                 app_settings.save_settings(settings)
@@ -55,6 +57,24 @@ class AppSettingsTests(unittest.TestCase):
             expected = dict(app_settings.DEFAULT_SETTINGS)
             expected["record_system"] = False
             self.assertEqual(saved, expected)
+
+    def test_quality_settings_are_validated(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_directory = Path(temporary_directory) / "config"
+            with patch("app_settings.get_config_dir", return_value=config_directory):
+                app_settings.save_settings({"fps": 60, "resolution": "1920x1080"})
+                self.assertEqual(app_settings.load_settings()["fps"], 60)
+                self.assertEqual(app_settings.load_settings()["resolution"], "1920x1080")
+
+                app_settings.save_settings({"fps": 999, "resolution": "8000x4000"})
+                loaded = app_settings.load_settings()
+                self.assertEqual(loaded["fps"], app_settings.DEFAULT_FPS)
+                self.assertEqual(loaded["resolution"], "native")
+
+                app_settings.save_settings({"fps": True, "resolution": 1080})
+                loaded = app_settings.load_settings()
+                self.assertEqual(loaded["fps"], app_settings.DEFAULT_FPS)
+                self.assertEqual(loaded["resolution"], "native")
 
 
 if __name__ == "__main__":

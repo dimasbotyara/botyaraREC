@@ -3,6 +3,12 @@
 import json
 
 from app_paths import get_config_dir
+from quality import (
+    DEFAULT_FPS,
+    DEFAULT_RESOLUTION,
+    FPS_OPTIONS,
+    RESOLUTION_CHOICES,
+)
 
 SETTINGS_FILENAME = "settings.json"
 DEFAULT_SETTINGS = {
@@ -10,6 +16,8 @@ DEFAULT_SETTINGS = {
     "record_mic": True,
     "record_system": True,
     "output_directory": None,
+    "fps": DEFAULT_FPS,
+    "resolution": DEFAULT_RESOLUTION,
 }
 
 
@@ -39,11 +47,21 @@ def _normalize_settings(values):
     if not isinstance(record_system, bool):
         record_system = DEFAULT_SETTINGS["record_system"]
 
+    fps = values.get("fps")
+    if not isinstance(fps, int) or isinstance(fps, bool) or fps not in FPS_OPTIONS:
+        fps = DEFAULT_SETTINGS["fps"]
+
+    resolution = values.get("resolution")
+    if resolution not in RESOLUTION_CHOICES:
+        resolution = DEFAULT_SETTINGS["resolution"]
+
     return {
         "microphone_source": microphone_source,
         "record_mic": record_mic,
         "record_system": record_system,
         "output_directory": output_directory,
+        "fps": fps,
+        "resolution": resolution,
     }
 
 

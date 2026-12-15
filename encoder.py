@@ -10,34 +10,25 @@ class VideoEncoder:
     """Кодирование RAW видео в MP4"""
 
     def __init__(self, temp_dir, output_path, fps=30,
-                 resolution=(1440, 900), apply_denoise_mic=True):
+                 resolution=(1440, 900), output_resolution=None,
+                 apply_denoise_mic=True):
         self.temp_dir = Path(temp_dir)
         self.output_path = Path(output_path)
         self.fps = fps
+        # Разрешение, в котором записан RAW (нативное разрешение экрана).
         self.resolution = resolution
+        # Итоговое разрешение MP4; если не задано, совпадает с RAW.
+        self.output_resolution = output_resolution or resolution
         self.apply_denoise_mic = apply_denoise_mic
 
         self.video_file = self.temp_dir / "video.yuv"
         self.mic_file = self.temp_dir / "mic.wav"
         self.system_file = self.temp_dir / "system.wav"
 
-    def encode(self):
-        """Кодирование"""
-        # Проверяем наличие файлов
-        has_video = self.video_file.exists()
-        has_mic = self.mic_file.exists()
-        has_system = self.system_file.exists()
-
-        if not has_video:
-            raise Exception("Видео файл не найден!")
-
-        # Создаем директорию для выходного файла
-        self.output_path.parent.mkdir(parents=True, exist_ok=True)
-
-        # Собираем команду ffmpeg
-        cmd = ['ffmpeg', '-y']
-
+    def build_command(self, has_mic, has_system):
+        """Собрать команду ffmpeg для текущих входных файлов."""
         # Входное видео (RAW YUV)
+        cmd = ['ffmpeg', '-y']
         cmd.extend([
             '-f', 'rawvideo',
             '-pix_fmt', 'yuv420p',
@@ -83,6 +74,11 @@ class VideoEncoder:
             # Только видео, без аудио
             cmd.extend(['-map', '0:v'])
 
+        # Масштабирование до выбранного разрешения (только если оно отличается)
+        if tuple(self.output_resolution) != tuple(self.resolution):
+            width, height = self.output_resolution
+            cmd.extend(['-vf', f'scale={width}:{height}'])
+
         # Кодеки и параметры
         # H.264 с CRF (качество), битрейт автоматический
         cmd.extend([
@@ -101,6 +97,22 @@ class VideoEncoder:
             ])
 
         cmd.append(str(self.output_path))
+        return cmd
+
+    def encode(self):
+        """Кодирование"""
+        # Проверяем наличие файлов
+        has_video = self.video_file.exists()
+        has_mic = self.mic_file.exists()
+        has_system = self.system_file.exists()
+
+        if not has_video:
+            raise Exception("Видео файл не найден!")
+
+        # Создаем директорию для выходного файла
+        self.output_path.parent.mkdir(parents=True, exist_ok=True)
+
+        cmd = self.build_command(has_mic, has_system)
 
         # Запускаем кодирование
         print(f"Команда кодирования: {' '.join(cmd)}")
