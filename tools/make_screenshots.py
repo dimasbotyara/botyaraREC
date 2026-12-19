@@ -18,7 +18,6 @@ SCENES = (
     '01-main-ready.png', '02-recording.png', '03-paused.png',
     '04-encoding.png', '05-quality-fps-dropdown.png',
     '06-quality-resolution-dropdown.png', '07-mic-dropdown.png',
-    '08-done-dialog.png', '09-error-dialog.png',
 )
 
 
@@ -32,7 +31,6 @@ def main():
         parser.error('ImageMagick import is required')
     sys.path.insert(0, str(ROOT))
     import tkinter as tk
-    from tkinter import messagebox
     import botyaraREC as module
 
     # Keep the user's configuration, hotkeys and audio/video devices untouched.
@@ -61,18 +59,8 @@ def main():
             x, y = root.winfo_rootx(), root.winfo_rooty()
             w, h = root.winfo_width(), root.winfo_height()
             subprocess.run(['import', '-window', 'root', '-crop', f'{w}x{h}+{x}+{y}',
-                            '+repage', str(args.output_dir / filename)], check=True)
+                            '+repage', str(args.output_dir / filename)], check=True, timeout=15)
             print(filename, flush=True)
-
-        def dialog_capture(filename):
-            # Native Tk messageboxes run a nested event loop; capture then dismiss.
-            def snapshot():
-                capture(filename)
-                dialog = str(root.tk.call('grab', 'current'))
-                if not dialog:
-                    raise RuntimeError('Message box did not appear')
-                root.tk.call(dialog + '.ok', 'invoke')
-            root.after(500, snapshot)
 
         try:
             capture(SCENES[0])
@@ -92,10 +80,6 @@ def main():
                 root.tk.call('ttk::combobox::Post', str(widget))
                 capture(filename)
                 root.tk.call('ttk::combobox::Unpost', str(widget))
-            dialog_capture(SCENES[7])
-            messagebox.showinfo('Готово!', 'Видео сохранено:\n/home/user/Videos/recording.mp4', parent=root)
-            dialog_capture(SCENES[8])
-            messagebox.showerror('Ошибка', 'Не удалось начать запись:\nПример ошибки', parent=root)
         finally:
             root.destroy()
 
