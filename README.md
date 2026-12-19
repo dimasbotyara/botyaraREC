@@ -8,6 +8,43 @@
 
 ---
 
+## 🖼️ Interface preview
+
+The images below are **illustrative mockups**, not screenshots: the documentation
+build environment has no graphical display. Recording and device names are examples.
+The capture script below can replace them with images from the actual application.
+
+| Ready | Recording | Paused |
+|---|---|---|
+| ![Ready](docs/screenshots/01-main-ready.png) | ![Recording](docs/screenshots/02-recording.png) | ![Paused](docs/screenshots/03-paused.png) |
+
+| Encoding | FPS menu |
+|---|---|
+| ![Encoding](docs/screenshots/04-encoding.png) | ![FPS menu](docs/screenshots/05-quality-fps-dropdown.png) |
+
+| Resolution menu | Microphone menu |
+|---|---|
+| ![Resolution menu](docs/screenshots/06-quality-resolution-dropdown.png) | ![Microphone menu](docs/screenshots/07-mic-dropdown.png) |
+
+### Capture actual screenshots
+
+On Linux install Python with Tkinter, ImageMagick (`import`), Xvfb and the
+project dependencies. For example on Debian/Ubuntu:
+
+```sh
+sudo apt install python3-tk python3-venv xvfb xauth imagemagick fonts-dejavu
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+xvfb-run -a -s '-screen 0 1920x1080x24' .venv/bin/python tools/make_screenshots.py
+```
+
+The script saves seven PNGs to `docs/screenshots/` (or use `--output-dir PATH`).
+It opens the real interface but simulates the recording state and audio devices;
+it does not record audio/video or change your settings. The look depends on the
+Tk theme, fonts, display size and window manager.
+
+---
+
 ## ✨ Features
 
 ### 🎬 Raw-first Recording Strategy
