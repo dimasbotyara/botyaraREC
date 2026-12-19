@@ -68,10 +68,10 @@ def main():
             # Native Tk messageboxes run a nested event loop; capture then dismiss.
             def snapshot():
                 capture(filename)
-                dialog = root.grab_current()
-                if dialog is None:
+                dialog = str(root.tk.call('grab', 'current'))
+                if not dialog:
                     raise RuntimeError('Message box did not appear')
-                dialog.event_generate('<Return>')
+                root.tk.call(dialog + '.ok', 'invoke')
             root.after(500, snapshot)
 
         try:
