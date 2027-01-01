@@ -2,7 +2,6 @@
 Модуль горячих клавиш
 """
 
-import threading
 from pynput import keyboard
 
 class HotkeyManager:

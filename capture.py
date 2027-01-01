@@ -2,12 +2,96 @@
 Модуль захвата видео и аудио
 """
 
+import collections
 import subprocess
 from pathlib import Path
 import signal
 import os
+import threading
 
 from app_paths import get_cache_dir
+
+# ffmpeg пишет прогресс и ошибки в stderr. Если stderr — пайп, который никто
+# не читает, он заполняется (64 КБ) и ffmpeg залипает на записи в пайп,
+# запись прекращается, а файл RAW продолжает расти. Читаем stderr в фоне и
+# храним его хвост, чтобы в случае сбоя можно было показать диагностику.
+_STDERR_TAIL_LINES = 20
+
+
+class CaptureError(RuntimeError):
+    """Ошибка запуска или работы захвата."""
+
+
+def _spawn_ffmpeg(cmd):
+    """Запустить ffmpeg со своим session-группой и собрать stderr в хвост.
+
+    Raises CaptureError, если ffmpeg не установлен или не удалось запустить.
+    """
+    try:
+        process = subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+            # Новый session-лидер вместо preexec_fn=os.setsid: preexec_fn
+            # опасен в многопоточной программе (fork с заблокированными
+            # локами), start_new_session делает то же самое безопасно.
+            start_new_session=True,
+        )
+    except OSError as error:
+        raise CaptureError(f"Не удалось запустить ffmpeg: {error}") from error
+
+    tail = collections.deque(maxlen=_STDERR_TAIL_LINES)
+
+    def _drain_stderr():
+        try:
+            for line in process.stderr:
+                tail.append(line.rstrip("\n"))
+        except (ValueError, OSError):
+            # Пайп разорван (процесс убит) — нормально.
+            pass
+        finally:
+            try:
+                process.stderr.close()
+            except Exception:
+                pass
+
+    threading.Thread(
+        target=_drain_stderr,
+        name=f"ffmpeg-stderr-{process.pid}",
+        daemon=True,
+    ).start()
+
+    process._stderr_tail = tail
+    return process
+
+
+def _tail_text(process):
+    """Последние строки stderr процесса для диагностики."""
+    tail = getattr(process, "_stderr_tail", None)
+    if not tail:
+        return ""
+    return "\n".join(tail)
+
+
+def _stop_process(process):
+    """Остановить ffmpeg: SIGINT, потом SIGKILL, если не выходит."""
+    if process is None:
+        return
+    try:
+        os.killpg(os.getpgid(process.pid), signal.SIGINT)
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+            process.wait()
+    except Exception:
+        try:
+            process.kill()
+            process.wait()
+        except Exception:
+            pass
+
 
 class VideoCapture:
     """Захват видео с экрана"""
@@ -42,13 +126,16 @@ class VideoCapture:
             str(self.video_file)
         ]
 
-        self.process = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            stdin=subprocess.PIPE,
-            preexec_fn=os.setsid  # Создаём новую группу процессов
-        )
+        self.process = _spawn_ffmpeg(cmd)
+
+        # Если ffmpeg мгновенно вылетел (нет DISPLAY, плохой экран и т.п.),
+        # немедленно поднимаем ошибку, а не «записываем» пустую сессию.
+        if self.process.poll() is not None:
+            raise CaptureError(
+                f"ffmpeg не смог начать захват экрана "
+                f"(код {self.process.returncode}):\n{_tail_text(self.process)}"
+            )
+
         self.running = True
 
     def pause(self):
@@ -57,7 +144,7 @@ class VideoCapture:
             try:
                 os.killpg(os.getpgid(self.process.pid), signal.SIGSTOP)
                 self.paused = True
-            except:
+            except Exception:
                 pass
 
     def resume(self):
@@ -66,31 +153,19 @@ class VideoCapture:
             try:
                 os.killpg(os.getpgid(self.process.pid), signal.SIGCONT)
                 self.paused = False
-            except:
+            except Exception:
                 pass
 
     def stop(self):
         """Остановка захвата"""
         if self.process and self.running:
             self.running = False
-            try:
-                # Посылаем SIGINT (Ctrl+C) всей группе процессов
-                os.killpg(os.getpgid(self.process.pid), signal.SIGINT)
+            _stop_process(self.process)
 
-                # Ждём завершения
-                try:
-                    self.process.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    # Если не остановился - убиваем
-                    os.killpg(os.getpgid(self.process.pid), signal.SIGKILL)
-                    self.process.wait()
-            except Exception as e:
-                print(f"Ошибка остановки видео: {e}")
-                try:
-                    self.process.kill()
-                    self.process.wait()
-                except:
-                    pass
+    def error_tail(self):
+        """Последние строки stderr ffmpeg для диагностики."""
+        return _tail_text(self.process)
+
 
 class AudioCapture:
     """Захват аудио (микрофон и системные звуки)"""
@@ -128,7 +203,7 @@ class AudioCapture:
                 capture_output=True, text=True, check=True, timeout=2
             )
             return result.stdout.strip()
-        except:
+        except Exception:
             return 'default'
 
     def get_default_sink_monitor(self):
@@ -141,13 +216,13 @@ class AudioCapture:
             )
             sink = result.stdout.strip()
             return f"{sink}.monitor"
-        except:
+        except Exception:
             return 'default'
 
     def _start_mic_capture(self):
         mic_source = self.get_default_source()
         print(f"Используется микрофон: {mic_source}")
-        self.mic_process = subprocess.Popen(
+        self.mic_process = _spawn_ffmpeg(
             [
                 'ffmpeg',
                 '-f', 'pulse',
@@ -157,17 +232,13 @@ class AudioCapture:
                 '-ac', '2',
                 '-y',
                 str(self.mic_file)
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            stdin=subprocess.PIPE,
-            preexec_fn=os.setsid
+            ]
         )
 
     def _start_system_capture(self):
         system_source = self.get_default_sink_monitor()
         print(f"Используется системный звук: {system_source}")
-        self.system_process = subprocess.Popen(
+        self.system_process = _spawn_ffmpeg(
             [
                 'ffmpeg',
                 '-f', 'pulse',
@@ -177,11 +248,7 @@ class AudioCapture:
                 '-ac', '2',
                 '-y',
                 str(self.system_file)
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            stdin=subprocess.PIPE,
-            preexec_fn=os.setsid
+            ]
         )
 
     def start(self):
@@ -199,12 +266,12 @@ class AudioCapture:
         if self.mic_process and self.running:
             try:
                 os.killpg(os.getpgid(self.mic_process.pid), signal.SIGSTOP)
-            except:
+            except Exception:
                 pass
         if self.system_process and self.running:
             try:
                 os.killpg(os.getpgid(self.system_process.pid), signal.SIGSTOP)
-            except:
+            except Exception:
                 pass
 
     def resume(self):
@@ -212,12 +279,12 @@ class AudioCapture:
         if self.mic_process and self.running:
             try:
                 os.killpg(os.getpgid(self.mic_process.pid), signal.SIGCONT)
-            except:
+            except Exception:
                 pass
         if self.system_process and self.running:
             try:
                 os.killpg(os.getpgid(self.system_process.pid), signal.SIGCONT)
-            except:
+            except Exception:
                 pass
 
     def toggle_mic(self, enabled):
@@ -229,7 +296,7 @@ class AudioCapture:
         if enabled and self.mic_process is None:
             try:
                 self._start_mic_capture()
-            except Exception as error:
+            except CaptureError as error:
                 print(f"Не удалось запустить захват микрофона: {error}")
         elif self.mic_process:
             try:
@@ -247,7 +314,7 @@ class AudioCapture:
         if enabled and self.system_process is None:
             try:
                 self._start_system_capture()
-            except Exception as error:
+            except CaptureError as error:
                 print(f"Не удалось запустить захват системного звука: {error}")
         elif self.system_process:
             try:
@@ -260,34 +327,11 @@ class AudioCapture:
         """Остановка захвата"""
         self.running = False
 
-        if self.mic_process:
-            try:
-                os.killpg(os.getpgid(self.mic_process.pid), signal.SIGINT)
-                try:
-                    self.mic_process.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    os.killpg(os.getpgid(self.mic_process.pid), signal.SIGKILL)
-                    self.mic_process.wait()
-            except Exception as e:
-                print(f"Ошибка остановки микрофона: {e}")
-                try:
-                    self.mic_process.kill()
-                    self.mic_process.wait()
-                except:
-                    pass
+        _stop_process(self.mic_process)
+        _stop_process(self.system_process)
 
-        if self.system_process:
-            try:
-                os.killpg(os.getpgid(self.system_process.pid), signal.SIGINT)
-                try:
-                    self.system_process.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    os.killpg(os.getpgid(self.system_process.pid), signal.SIGKILL)
-                    self.system_process.wait()
-            except Exception as e:
-                print(f"Ошибка остановки системного звука: {e}")
-                try:
-                    self.system_process.kill()
-                    self.system_process.wait()
-                except:
-                    pass
+    def error_tail(self):
+        """Последние строки stderr ffmpeg для диагностики."""
+        return "\n".join(
+            filter(None, (_tail_text(self.mic_process), _tail_text(self.system_process)))
+        )

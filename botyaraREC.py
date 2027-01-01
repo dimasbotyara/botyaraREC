@@ -7,6 +7,7 @@ botyaraREC - Screen Recorder для слабого железа
 import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk, filedialog, messagebox
+import queue
 import threading
 import sys
 from pathlib import Path
@@ -76,6 +77,12 @@ class botyaraREC:
         self.audio_capture = None
         self.encoder = None
         self.hotkey_manager = None
+
+        # Потоконы: _starting — идёт запуск записи, _closing — выход;
+        # _hotkey_queue доставляет нажатия горячих клавиш в главный поток.
+        self._starting = False
+        self._closing = False
+        self._hotkey_queue = queue.Queue()
 
         # Загружаем список микрофонов
         self.load_audio_sources()
@@ -488,43 +495,99 @@ class botyaraREC:
         print(f"Выбран микрофон: {self.selected_mic_source}")
         self.persist_settings()
 
+    def _schedule(self, callback, *args):
+        """Запланировать выполнение в Tk-ветке, безопасно из любого потока."""
+        try:
+            if self.root.winfo_exists():
+                self.root.after(0, callback, *args)
+        except Exception:
+            pass
+
+    def _drain_hotkey_queue(self):
+        """Выполнять горячие клавиши, доставленные из слушателя pynput.
+
+        pynput вызывает обработки в своём потоке, а Tkinter не потокобезопасен:
+        обращения к виджетам из чужого потока могут крашнуть приложение.
+        Поэтому обработки складываются в очередь и выполняются в Tk-ветке.
+        """
+        try:
+            while True:
+                callback = self._hotkey_queue.get_nowait()
+                callback()
+        except queue.Empty:
+            pass
+        if self.root.winfo_exists():
+            self.root.after(100, self._drain_hotkey_queue)
+
     def setup_hotkeys(self):
         """Настройка горячих клавиш"""
         self.hotkey_manager = HotkeyManager()
-        self.hotkey_manager.register('f8', self.toggle_recording_threaded)
-        self.hotkey_manager.register('f9', self.toggle_pause)
-        self.hotkey_manager.register('f10', self.toggle_mic_hotkey)
+        self.hotkey_manager.register('f8', self._dispatch_hotkey(self.toggle_recording_threaded))
+        self.hotkey_manager.register('f9', self._dispatch_hotkey(self.toggle_pause))
+        self.hotkey_manager.register('f10', self._dispatch_hotkey(self.toggle_mic_hotkey))
         self.hotkey_manager.start()
+        self.root.after(100, self._drain_hotkey_queue)
+
+    def _dispatch_hotkey(self, callback):
+        """Отложить выполнение callback в главный поток (thread-safe)."""
+        def wrapper():
+            self._hotkey_queue.put(callback)
+        return wrapper
 
     def toggle_recording_threaded(self):
         """Старт/стоп записи в отдельном потоке"""
-        if not self.recording and not self.encoding:
-            threading.Thread(target=self.start_recording, daemon=True).start()
-        elif self.recording:
+        if self.recording:
             threading.Thread(target=self.stop_recording, daemon=True).start()
+            return
+        if self.encoding or self._starting:
+            return
 
-    def start_recording(self):
-        """Начать запись"""
+        self._starting = True
+        # Считываем Tk-переменные в основном потоке: worker-поток не должен
+        # обращаться к виджетам напрямую.
+        self.output_path = self.path_var.get()
+        self.persist_settings()
+
+        threading.Thread(
+            target=self.start_recording,
+            args=(self.output_path,
+                  bool(self.mic_var.get()),
+                  bool(self.system_var.get()),
+                  self.fps,
+                  self.resolution_choice,
+                  self.native_size,
+                  self.selected_mic_source),
+            daemon=True,
+        ).start()
+
+    def start_recording(self, output_path, record_mic, record_system,
+                        fps, resolution_choice, native_size, mic_source):
+        """Начать запись (worker-поток; без обращения к виджетам)"""
         try:
             # RAW-файлы хранятся в пользовательском кеше, не в каталоге проекта.
             self.temp_dir.mkdir(parents=True, exist_ok=True)
 
-            # Обновляем путь вывода и запоминаем его каталог.
-            self.output_path = self.path_var.get()
-            self.persist_settings()
+            # Стераем временные файлы прошлой (незавершённой) сессии:
+            # иначе encoder может "найти" старые mic.wav/system.wav и вмешать
+            # чужую аудиозапись в новую.
+            for stale in ("video.yuv", "mic.wav", "system.wav"):
+                try:
+                    (self.temp_dir / stale).unlink()
+                except FileNotFoundError:
+                    pass
 
             # Создаем захватчики
             self.video_capture = VideoCapture(
-                resolution=self.native_size,
-                fps=self.fps,
+                resolution=native_size,
+                fps=fps,
                 output_dir=self.temp_dir
             )
 
             self.audio_capture = AudioCapture(
                 output_dir=self.temp_dir,
-                record_mic=self.mic_var.get(),
-                record_system=self.system_var.get(),
-                mic_source=self.selected_mic_source  # Передаём выбранный источник
+                record_mic=record_mic,
+                record_system=record_system,
+                mic_source=mic_source  # Передаём выбранный источник
             )
 
             # Запускаем захват
@@ -532,19 +595,32 @@ class botyaraREC:
             self.audio_capture.start()
 
             # Обновляем состояние
+            self.output_path = output_path
             self.recording = True
             self.paused = False
             self.record_time = 0
 
             # Обновляем GUI (через root.after для безопасности)
-            self.root.after(0, self._update_gui_recording)
+            self._schedule(self._update_gui_recording)
 
             # Запускаем таймер
             self.timer_running = True
-            self.root.after(0, self.update_timer)
+            self._schedule(self.update_timer)
 
         except Exception as e:
-            self.root.after(0, lambda err=e: messagebox.showerror("Ошибка", f"Не удалось начать запись:\n{str(err)}"))
+            # Если запуск не удалось — не оставляем запущенные ffmpeg
+            # процессы висеть без владельца.
+            for capture in (self.video_capture, self.audio_capture):
+                if capture is not None:
+                    try:
+                        capture.stop()
+                    except Exception:
+                        pass
+            self._starting = False
+            self._schedule(
+                lambda err=e: messagebox.showerror(
+                    "Ошибка", f"Не удалось начать запись:\n{str(err)}")
+            )
 
     def _update_gui_recording(self):
         """Обновление GUI при старте записи"""
@@ -562,7 +638,7 @@ class botyaraREC:
             return
 
         # Обновляем статус
-        self.root.after(0, lambda: self.set_status("Останавливаем запись..."))
+        self._schedule(lambda: self.set_status("Останавливаем запись..."))
 
         # Останавливаем захват
         if self.video_capture:
@@ -576,8 +652,8 @@ class botyaraREC:
         # Обновляем GUI
         self.recording = False
         self.timer_running = False
-        self.root.after(0, lambda: self.rec_button.config(state=tk.DISABLED))
-        self.root.after(0, lambda: self.pause_button.config(state=tk.DISABLED))
+        self._schedule(lambda: self.rec_button.config(state=tk.DISABLED))
+        self._schedule(lambda: self.pause_button.config(state=tk.DISABLED))
 
         # Запускаем кодирование
         self.encode_video()
@@ -586,7 +662,9 @@ class botyaraREC:
         """Кодирование видео (уже в отдельном потоке)"""
         try:
             self.encoding = True
-            self.root.after(0, lambda: self.set_status("⚙️ Кодирование видео (это займёт время, комп будет тормозить)..."))
+            self._schedule(
+                lambda: self.set_status(
+                    "⚙️ Кодирование видео (это займёт время, комп будет тормозить)..."))
 
             encoder = VideoEncoder(
                 temp_dir=self.temp_dir,
@@ -600,17 +678,18 @@ class botyaraREC:
             encoder.encode()
 
             # Очистка временных файлов
-            self.root.after(0, lambda: self.set_status("🧹 Очистка временных файлов..."))
+            self._schedule(lambda: self.set_status("🧹 Очистка временных файлов..."))
             encoder.cleanup()
 
             # Готово
             self.encoding = False
-            self.root.after(0, self.encoding_complete)
+            self._schedule(self.encoding_complete)
 
         except Exception as e:
             self.encoding = False
-            self.root.after(0, lambda err=e: messagebox.showerror("Ошибка кодирования", str(err)))
-            self.root.after(0, self.reset_gui)
+            self._schedule(
+                lambda err=e: messagebox.showerror("Ошибка кодирования", str(err)))
+            self._schedule(self.reset_gui)
 
     def encoding_complete(self):
         """Кодирование завершено"""
@@ -697,7 +776,7 @@ class botyaraREC:
 
         self.timer_label.config(text=f"{hours:02d}:{minutes:02d}:{seconds:02d}")
 
-        if self.timer_running:
+        if self.timer_running and self.root.winfo_exists():
             self.root.after(1000, self.update_timer)
 
     def on_closing(self):
@@ -710,6 +789,10 @@ class botyaraREC:
 
     def cleanup_and_exit(self):
         """Очистка и выход"""
+        if self._closing:
+            return
+        self._closing = True
+        self._starting = False
         self.persist_settings()
         if self.hotkey_manager:
             self.hotkey_manager.stop()
@@ -718,12 +801,12 @@ class botyaraREC:
         if self.video_capture:
             try:
                 self.video_capture.stop()
-            except:
+            except Exception:
                 pass
         if self.audio_capture:
             try:
                 self.audio_capture.stop()
-            except:
+            except Exception:
                 pass
 
         self.root.destroy()
@@ -731,7 +814,7 @@ class botyaraREC:
 
 def main():
     root = tk.Tk()
-    app = botyaraREC(root)
+    botyaraREC(root)
     root.mainloop()
 
 if __name__ == "__main__":

@@ -6,6 +6,16 @@ import subprocess
 from pathlib import Path
 import shutil
 
+# WAV-файлы с заголовком, но без данных (0 сессий захвата) имеют минимальный
+# размер; такое аудио ffmpeg «успешно» пропустит, сделав видео без звука.
+# Файлы меньше этого размера считаем отсутствующими.
+_MIN_AUDIO_BYTES = 100
+
+
+class EncodingError(Exception):
+    """Ошибка кодирования (входные данные или работа ffmpeg)."""
+
+
 class VideoEncoder:
     """Кодирование RAW видео в MP4"""
 
@@ -24,6 +34,13 @@ class VideoEncoder:
         self.video_file = self.temp_dir / "video.yuv"
         self.mic_file = self.temp_dir / "mic.wav"
         self.system_file = self.temp_dir / "system.wav"
+
+    def _audio_present(self, audio_file):
+        """Быть в наличии и содержать данные, иначе кодировать его нельзя."""
+        try:
+            return audio_file.exists() and audio_file.stat().st_size >= _MIN_AUDIO_BYTES
+        except OSError:
+            return False
 
     def build_command(self, has_mic, has_system):
         """Собрать команду ffmpeg для текущих входных файлов."""
@@ -96,18 +113,23 @@ class VideoEncoder:
                 '-ar', '48000'
             ])
 
-        cmd.append(str(self.output_path))
+        # -f mp4: без явного формата ffmpeg определяет muxer по расширению
+        # и завершается с ошибкой, если в имени файла нет .mp4.
+        cmd.extend(['-f', 'mp4', str(self.output_path)])
         return cmd
 
     def encode(self):
         """Кодирование"""
         # Проверяем наличие файлов
         has_video = self.video_file.exists()
-        has_mic = self.mic_file.exists()
-        has_system = self.system_file.exists()
+        has_mic = self._audio_present(self.mic_file)
+        has_system = self._audio_present(self.system_file)
 
         if not has_video:
-            raise Exception("Видео файл не найден!")
+            raise EncodingError("Видео файл не найден!")
+        if has_video and self.video_file.stat().st_size == 0:
+            # Пустой RAW давал «успешное» кодирование и пустой MP4.
+            raise EncodingError("Записано нулевое количество кадров (видео пустое).")
 
         # Создаем директорию для выходного файла
         self.output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -131,7 +153,21 @@ class VideoEncoder:
         process.wait()
 
         if process.returncode != 0:
-            raise Exception(f"Ошибка кодирования (код {process.returncode})")
+            raise EncodingError(f"Ошибка кодирования (код {process.returncode})")
+
+        # ffmpeg может выйти 0, но не написать ни одного кадра
+        # (повреждённый RAW, обрыв потока). Проверяем, что файл появился и не пуст.
+        try:
+            output_size = self.output_path.stat().st_size
+        except OSError as error:
+            raise EncodingError(
+                f"ffmpeg завершился успешно, но файл не создан: {self.output_path}"
+            ) from error
+
+        if output_size == 0:
+            raise EncodingError(
+                f"ffmpeg завершился успешно, но MP4 пуст: {self.output_path}"
+            )
 
     def cleanup(self):
         """Удаление временных файлов"""
